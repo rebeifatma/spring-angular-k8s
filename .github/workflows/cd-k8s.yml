@@ -1,0 +1,229 @@
+name: CD - Build & Deploy (Kubernetes)
+
+# Règles de déclenchement :
+#   push sur develop           -> build + déploiement DEV
+#   push sur master            -> build + déploiement STAGING
+#   lancement manuel (Actions > Run workflow) -> choisis l'environnement.
+#     * PROD : uniquement en manuel, en "promouvant" un tag déjà testé en staging (champ image_tag).
+#       => on ne reconstruit pas l'image pour la prod : ce qui a été testé est ce qui est déployé.
+on:
+  push:
+    branches: [develop, master]
+    paths:
+      - 'backend/**'
+      - 'frontend/**'
+      - 'pom.xml'
+      - 'kubernetes/**'
+      - '.github/workflows/cd-k8s.yml'
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environnement cible
+        type: choice
+        options: [dev, staging, prod]
+        default: dev
+      image_tag:
+        description: "Tag d'image déjà publié à déployer (vide = construire le commit courant)"
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1) Décide : quel environnement ? quel tag ? faut-il construire les images ?
+  # ---------------------------------------------------------------------------
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.vars.outputs.environment }}
+      tag: ${{ steps.vars.outputs.tag }}
+      build: ${{ steps.vars.outputs.build }}
+    steps:
+      - id: vars
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_ENV: ${{ inputs.environment }}
+          INPUT_TAG: ${{ inputs.image_tag }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            ENVIRONMENT="$INPUT_ENV"
+          elif [ "$REF_NAME" = "master" ]; then
+            ENVIRONMENT="staging"
+          else
+            ENVIRONMENT="dev"
+          fi
+
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"; BUILD="false"
+          else
+            TAG="sha-${SHA::7}"; BUILD="true"
+          fi
+
+          # Un tag Docker ne contient que ces caractères : on refuse tout le reste.
+          echo "$TAG" | grep -qE '^[A-Za-z0-9._-]+$' || { echo "Tag invalide"; exit 1; }
+
+          # Garde-fou : jamais de build "à la volée" pour la prod.
+          if [ "$ENVIRONMENT" = "prod" ] && [ "$BUILD" = "true" ]; then
+            echo "Pour la prod, renseigne image_tag (ex: sha-1a2b3c4) déjà déployé en staging."; exit 1
+          fi
+
+          echo "environment=$ENVIRONMENT" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+          echo "### Déploiement : \`$TAG\` -> **$ENVIRONMENT**" >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------------
+  # 2) Construit et pousse les 2 images sur ghcr.io (en parallèle)
+  # ---------------------------------------------------------------------------
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - component: backend
+            context: .
+            file: backend/Dockerfile
+          - component: frontend
+            context: frontend
+            file: frontend/Dockerfile.prod     # nginx non-root (voir app-changes/)
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Les noms d'image doivent être en minuscules (SaeedAbb -> saeedabb)
+      - name: Nom d'image
+        id: img
+        run: echo "name=${REGISTRY}/${GITHUB_REPOSITORY,,}/${{ matrix.component }}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/build-push-action@v5
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          push: true
+          tags: ${{ steps.img.outputs.name }}:${{ needs.prepare.outputs.tag }}
+          # Ce label relie le package ghcr au dépôt (droits et visibilité hérités)
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha,scope=${{ matrix.component }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.component }}
+
+  # ---------------------------------------------------------------------------
+  # 3) Déploie avec Helm
+  #    `environment:` = GitHub Environment (Settings > Environments) : secrets propres à
+  #    chaque environnement + (prod) validation manuelle obligatoire avant de démarrer.
+  # ---------------------------------------------------------------------------
+  deploy:
+    needs: [prepare, build]
+    # build peut être "skipped" (promotion d'un tag existant) : c'est normal
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    runs-on: ubuntu-latest     # Minikube local ? utilise un runner "self-hosted" (voir README)
+    environment: ${{ needs.prepare.outputs.environment }}
+    concurrency:
+      group: deploy-${{ needs.prepare.outputs.environment }}
+      cancel-in-progress: false     # on n'interrompt jamais un déploiement en cours
+    permissions:
+      contents: read
+    env:
+      ENVIRONMENT: ${{ needs.prepare.outputs.environment }}
+      NAMESPACE: basis-${{ needs.prepare.outputs.environment }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      GHCR_PULL_TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.3
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: azure/setup-kubectl@v4
+
+      - name: Configurer l'accès au cluster
+        env:
+          KUBE_CONFIG_B64: ${{ secrets.KUBE_CONFIG_B64 }}
+        run: |
+          mkdir -p "$HOME/.kube"
+          echo "$KUBE_CONFIG_B64" | base64 -d > "$HOME/.kube/config"
+          chmod 600 "$HOME/.kube/config"
+          kubectl get nodes
+
+      - name: Préparer le namespace
+        run: |
+          kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
+          kubectl label namespace "$NAMESPACE" \
+            pod-security.kubernetes.io/enforce=baseline \
+            pod-security.kubernetes.io/warn=restricted --overwrite
+
+      # Si les packages ghcr sont privés : crée le secret de pull (PAT avec read:packages)
+      - name: Secret de pull ghcr (optionnel)
+        if: env.GHCR_PULL_TOKEN != ''
+        run: |
+          kubectl -n "$NAMESPACE" create secret docker-registry ghcr-pull \
+            --docker-server=ghcr.io \
+            --docker-username="${{ github.repository_owner }}" \
+            --docker-password="$GHCR_PULL_TOKEN" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      # Les secrets passent par un fichier temporaire généré avec jq (gère les caractères spéciaux,
+      # contrairement à --set qui casse sur les virgules).
+      - name: Générer le fichier de secrets
+        env:
+          DB_USERNAME: ${{ secrets.DB_USERNAME }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          KEYCLOAK_DB_USERNAME: ${{ secrets.KEYCLOAK_DB_USERNAME }}
+          KEYCLOAK_DB_PASSWORD: ${{ secrets.KEYCLOAK_DB_PASSWORD }}
+          KEYCLOAK_ADMIN_USERNAME: ${{ secrets.KEYCLOAK_ADMIN_USERNAME }}
+          KEYCLOAK_ADMIN_PASSWORD: ${{ secrets.KEYCLOAK_ADMIN_PASSWORD }}
+        run: |
+          umask 077
+          jq -n \
+            --arg dbu "$DB_USERNAME" --arg dbp "$DB_PASSWORD" \
+            --arg kdu "$KEYCLOAK_DB_USERNAME" --arg kdp "$KEYCLOAK_DB_PASSWORD" \
+            --arg kau "$KEYCLOAK_ADMIN_USERNAME" --arg kap "$KEYCLOAK_ADMIN_PASSWORD" \
+            '{secrets: {dbUsername:$dbu, dbPassword:$dbp, keycloakDbUsername:$kdu, keycloakDbPassword:$kdp, keycloakAdminUsername:$kau, keycloakAdminPassword:$kap}}' \
+            > "$RUNNER_TEMP/secrets-values.json"
+
+      - name: helm upgrade --install
+        run: |
+          EXTRA=()
+          if [ -n "$GHCR_PULL_TOKEN" ]; then
+            EXTRA+=(--set "imagePullSecrets[0].name=ghcr-pull")
+          fi
+          helm upgrade --install basis kubernetes/helm/basis \
+            --namespace "$NAMESPACE" \
+            -f kubernetes/helm/basis/values.yaml \
+            -f "kubernetes/helm/basis/values-${ENVIRONMENT}.yaml" \
+            -f "$RUNNER_TEMP/secrets-values.json" \
+            --set-string "backend.image.tag=${TAG}" \
+            --set-string "frontend.image.tag=${TAG}" \
+            "${EXTRA[@]}" \
+            --atomic --timeout 10m     # --atomic = rollback automatique si le déploiement échoue
+
+      - name: Vérifier le déploiement
+        run: |
+          kubectl -n "$NAMESPACE" rollout status deploy/backend --timeout=300s
+          kubectl -n "$NAMESPACE" rollout status deploy/frontend --timeout=120s
+          kubectl -n "$NAMESPACE" exec deploy/backend -- curl -fsS http://localhost:8080/actuator/health/readiness
+          kubectl -n "$NAMESPACE" get pods,svc,ingress,hpa
+
+      - name: Nettoyage
+        if: always()
+        run: rm -f "$HOME/.kube/config" "$RUNNER_TEMP/secrets-values.json"

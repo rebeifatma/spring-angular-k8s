@@ -1,0 +1,19 @@
+{{- /*
+OPTIONNEL. Par défaut (createNamespace: false) on laisse Helm créer le namespace :
+    helm upgrade --install basis ... -n basis-dev --create-namespace
+Piège : si tu mets createNamespace=true, Helm doit quand même pouvoir stocker sa "release"
+dans le namespace AVANT d'appliquer ce template -> il faut que le namespace existe déjà,
+et dans ce cas Helm refusera de le "reprendre" (erreur "exists and cannot be imported").
+Ce template sert donc surtout à comprendre l'objet Namespace et ses labels de sécurité.
+*/ -}}
+{{- if .Values.createNamespace }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Release.Namespace }}
+  labels:
+    {{- include "basis.labels" . | nindent 4 }}
+    # Pod Security Admission : "baseline" bloque les pods dangereux (privileged, hostNetwork...)
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+{{- end }}

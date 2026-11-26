@@ -1,0 +1,115 @@
+{{- if .Values.networkPolicy.enabled }}
+# NetworkPolicy = pare-feu entre pods. Principe : TOUT interdire en entrée, puis autoriser le strict nécessaire.
+# ⚠️ Sans effet si le CNI ne les applique pas (Minikube : `minikube start --cni=calico`).
+# On ne filtre ici que l'ENTRÉE (Ingress) ; l'egress reste libre pour rester simple.
+#
+# 1) Refuse toute connexion entrante vers tous les pods du namespace
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  labels:
+    {{- include "basis.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+---
+# 2) L'Ingress Controller peut joindre front, backend et keycloak
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-from-ingress-controller
+  labels:
+    {{- include "basis.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: ["frontend", "backend", "keycloak"]
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressControllerNamespace }}
+---
+# 3) Seul le backend peut parler à postgres
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-from-backend
+  labels:
+    {{- include "basis.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "basis.selectorLabels" (dict "root" . "component" "postgres") | nindent 6 }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "basis.selectorLabels" (dict "root" . "component" "backend") | nindent 14 }}
+      ports:
+        - { protocol: TCP, port: 5432 }
+---
+# 4) Seul Keycloak peut parler à sa base
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: keycloak-postgres-from-keycloak
+  labels:
+    {{- include "basis.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "basis.selectorLabels" (dict "root" . "component" "keycloak-postgres") | nindent 6 }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "basis.selectorLabels" (dict "root" . "component" "keycloak") | nindent 14 }}
+      ports:
+        - { protocol: TCP, port: 5432 }
+---
+# 5) Le backend peut joindre Keycloak (JWKS + API admin) ; le namespace de monitoring peut scraper le backend
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: keycloak-from-backend
+  labels:
+    {{- include "basis.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "basis.selectorLabels" (dict "root" . "component" "keycloak") | nindent 6 }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "basis.selectorLabels" (dict "root" . "component" "backend") | nindent 14 }}
+      ports:
+        - { protocol: TCP, port: 8080 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: backend-from-monitoring
+  labels:
+    {{- include "basis.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "basis.selectorLabels" (dict "root" . "component" "backend") | nindent 6 }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.monitoringNamespace }}
+      ports:
+        - { protocol: TCP, port: 8080 }
+{{- end }}

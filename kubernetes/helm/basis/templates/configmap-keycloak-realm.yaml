@@ -1,0 +1,31 @@
+# Le realm Keycloak (clients, rôles, utilisateurs) importé au démarrage avec --import-realm.
+# On part du MÊME fichier que ton docker-compose (files/realm-export.json) mais on le "patche"
+# avec les valeurs de l'environnement :
+#   - redirectUris / webOrigins du client basis-frontend = URL publique du front (sinon : "Invalid redirect_uri")
+#   - sslRequired, utilisateurs de démo, SMTP selon l'environnement
+{{- $realm := .Files.Get "files/realm-export.json" | fromJson }}
+{{- $appUrl := include "basis.appUrl" . }}
+{{- range $client := $realm.clients }}
+{{- if eq $client.clientId "basis-frontend" }}
+{{- $_ := set $client "redirectUris" (list (printf "%s/*" $appUrl)) }}
+{{- $_ := set $client "webOrigins" (list $appUrl) }}
+{{- end }}
+{{- end }}
+{{- $_ := set $realm "sslRequired" .Values.keycloak.sslRequired }}
+{{- if not .Values.keycloak.importUsers }}
+{{- $_ := unset $realm "users" }}
+{{- end }}
+{{- if .Values.keycloak.smtpServer }}
+{{- $_ := set $realm "smtpServer" .Values.keycloak.smtpServer }}
+{{- else }}
+{{- $_ := unset $realm "smtpServer" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: basis-keycloak-realm
+  labels:
+    {{- include "basis.labels" . | nindent 4 }}
+data:
+  realm-export.json: |
+    {{- $realm | toPrettyJson | nindent 4 }}

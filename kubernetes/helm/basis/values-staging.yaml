@@ -1,0 +1,38 @@
+environment: staging
+
+ingress:
+  scheme: http
+  appHost: app.staging.basis.local
+  authHost: auth.staging.basis.local
+  backendPaths:
+    - /api
+
+keycloak:
+  args: ["start", "--import-realm"]
+  sslRequired: none
+  importUsers: true            # utilisateurs de test acceptables en staging
+
+backend:
+  springProfile: prod          
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits:   { cpu: "1",  memory: 1Gi }
+  autoscaling:
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 3
+    targetCPUUtilizationPercentage: 70
+
+frontend:
+  swaggerUrl: ""
+  autoscaling:
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 2
+    targetCPUUtilizationPercentage: 70
+
+monitoring:
+  serviceMonitor:
+    enabled: true
+  prometheusRule:
+    enabled: true

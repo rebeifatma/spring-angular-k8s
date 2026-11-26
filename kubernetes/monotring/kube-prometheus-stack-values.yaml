@@ -1,0 +1,41 @@
+# Valeurs pour installer Prometheus + Grafana + Alertmanager en local (Minikube).
+#   helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+#   helm upgrade --install monitoring prometheus-community/kube-prometheus-stack \
+#     -n monitoring --create-namespace -f kubernetes/monitoring/kube-prometheus-stack-values.yaml
+#
+# Accès :
+#   kubectl -n monitoring port-forward svc/monitoring-grafana 3000:80          -> http://localhost:3000 (admin / mot de passe ci-dessous)
+#   kubectl -n monitoring port-forward svc/monitoring-kube-prometheus-prometheus 9090:9090
+grafana:
+  adminPassword: change-me-local-only      # LOCAL seulement. En prod : adminExistingSecret.
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits:   { memory: 256Mi }
+
+prometheus:
+  prometheusSpec:
+    # Par défaut Prometheus ne lit que les ServiceMonitor/PrometheusRule portant le label "release: monitoring".
+    # Avec "false" il prend ceux de TOUS les namespaces (dont notre chart basis).
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    retention: 3d
+    resources:
+      requests: { cpu: 200m, memory: 512Mi }
+      limits:   { memory: 1Gi }
+
+alertmanager:
+  alertmanagerSpec:
+    resources:
+      requests: { cpu: 10m, memory: 32Mi }
+      limits:   { memory: 64Mi }
+
+# Sur Minikube ces composants ne sont pas scrapables => on évite les fausses alertes.
+kubeEtcd:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeProxy:
+  enabled: false

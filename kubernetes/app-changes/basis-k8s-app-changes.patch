@@ -1,0 +1,165 @@
+diff --git a/backend/pom.xml b/backend/pom.xml
+index 98bd478..1f897a8 100644
+--- a/backend/pom.xml
++++ b/backend/pom.xml
+@@ -39,6 +39,12 @@
+             <groupId>org.springframework.boot</groupId>
+             <artifactId>spring-boot-starter-actuator</artifactId>
+         </dependency>
++
++        <!-- Expose /actuator/prometheus (métriques JVM, HTTP, Hikari...) pour Prometheus -->
++        <dependency>
++            <groupId>io.micrometer</groupId>
++            <artifactId>micrometer-registry-prometheus</artifactId>
++        </dependency>
+
+         <!-- Spring Security -->
+         <dependency>
+diff --git a/backend/src/main/java/com/basis/api/config/SecurityConfig.java b/backend/src/main/java/com/basis/api/config/SecurityConfig.java
+index c34a53d..3197cc3 100644
+--- a/backend/src/main/java/com/basis/api/config/SecurityConfig.java
++++ b/backend/src/main/java/com/basis/api/config/SecurityConfig.java
+@@ -36,7 +36,9 @@ public class SecurityConfig {
+                         .sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                 .authorizeHttpRequests(auth -> auth
+                         // Public endpoints
+-                        .requestMatchers("/actuator/health").permitAll()
++                        // /actuator/health/** = liveness + readiness (probes Kubernetes)
++                        // /actuator/prometheus = scrape Prometheus ; non exposé par l'Ingress (seulement /api est routé)
++                        .requestMatchers("/actuator/health/**", "/actuator/health", "/actuator/prometheus").permitAll()
+                         .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
+                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/register").permitAll()
+diff --git a/frontend/Dockerfile.prod b/frontend/Dockerfile.prod
+index 5086734..cbafd1b 100644
+--- a/frontend/Dockerfile.prod
++++ b/frontend/Dockerfile.prod
+@@ -1,43 +1,25 @@
+-# Build stage
++# ---------- Étape 1 : build Angular ----------
+ FROM node:20-alpine AS build
+ WORKDIR /app
+
+-# Copy package files
++# On copie d'abord uniquement les fichiers de dépendances : tant qu'ils ne changent pas,
++# Docker réutilise la couche "npm ci" en cache (build beaucoup plus rapide).
+ COPY package.json package-lock.json ./
++# npm ci (reproductible, d'après le lockfile) et SANS --only=production :
++# @angular/cli et build-angular sont des devDependencies, indispensables pour compiler.
++RUN npm ci
+
+-# Install dependencies
+-RUN npm ci --only=production
+-
+-# Copy source code
+ COPY . .
+-
+-# Build the Angular app for production
+ RUN npm run build:prod
+
+-# Production stage - using nginx
+-FROM nginx:alpine
+-WORKDIR /usr/share/nginx/html
+-
+-# Copy nginx configuration
++# ---------- Étape 2 : nginx NON-root ----------
++# nginx-unprivileged tourne avec l'utilisateur 101 et écoute sur 8080 (pas besoin de root pour un port >= 1024).
++FROM nginxinc/nginx-unprivileged:1.27-alpine
+ COPY nginx.conf /etc/nginx/conf.d/default.conf
+
+-# Copy the built app from build stage
+-COPY --from=build /app/dist/basis-frontend .
+-
+-# Copy environment configuration template
+-COPY src/environments/environment-config.template.js /usr/share/nginx/html/assets/env.template.js
+-
+-# Install envsubst for runtime environment variable substitution
+-RUN apk add --no-cache gettext
+-
+-# Create startup script
+-RUN echo '#!/bin/sh' > /docker-entrypoint.sh && \
+-    echo 'envsubst < /usr/share/nginx/html/assets/env.template.js > /usr/share/nginx/html/assets/env.js' >> /docker-entrypoint.sh && \
+-    echo 'nginx -g "daemon off;"' >> /docker-entrypoint.sh && \
+-    chmod +x /docker-entrypoint.sh
+-
+-# Expose port
+-EXPOSE 80
++# Angular (builder "application") génère les fichiers dans dist/<projet>/browser
++COPY --from=build /app/dist/basis-frontend/browser /usr/share/nginx/html
+
+-# Start nginx with environment variable substitution
+-ENTRYPOINT ["/docker-entrypoint.sh"]
+\ No newline at end of file
++# assets/env.js (valeurs localhost) est embarqué dans l'image comme défaut ;
++# Kubernetes le remplace au runtime avec une ConfigMap.
++EXPOSE 8080
+diff --git a/frontend/nginx.conf b/frontend/nginx.conf
+new file mode 100644
+index 0000000..c84dbcc
+--- /dev/null
++++ b/frontend/nginx.conf
+@@ -0,0 +1,36 @@
++server {
++  listen 8080;
++  server_name _;
++
++  root /usr/share/nginx/html;
++  index index.html;
++
++  gzip on;
++  gzip_types text/plain text/css application/javascript application/json image/svg+xml;
++
++  add_header X-Content-Type-Options "nosniff" always;
++  add_header X-Frame-Options "SAMEORIGIN" always;
++  add_header Referrer-Policy "strict-origin-when-cross-origin" always;
++
++  # Sonde de santé pour Kubernetes (liveness / readiness)
++  location = /healthz {
++    access_log off;
++    default_type text/plain;
++    return 200 "ok\n";
++  }
++
++  # La config runtime et la page d'entrée ne doivent JAMAIS être mises en cache
++  location = /assets/env.js { expires -1; }
++  location = /index.html    { expires -1; }
++
++  # Les fichiers générés par Angular ont un hash dans leur nom (outputHashing: all) => cache 1 an
++  location ~* \.(?:js|css|woff2?|ttf|svg|png|jpg|jpeg|ico)$ {
++    expires 1y;
++    try_files $uri =404;
++  }
++
++  # Routes Angular (SPA) : toute URL inconnue renvoie index.html
++  location / {
++    try_files $uri $uri/ /index.html;
++  }
++}
+diff --git a/frontend/src/environments/environment.ts b/frontend/src/environments/environment.ts
+index 0384d94..2d619c6 100644
+--- a/frontend/src/environments/environment.ts
++++ b/frontend/src/environments/environment.ts
+@@ -1,9 +1,15 @@
++// Configuration RUNTIME : les valeurs viennent de assets/env.js (chargé par index.html AVANT l'app).
++//  - en local (ng serve)  : assets/env.js contient les URLs localhost
++//  - dans Kubernetes      : env.js est remplacé par une ConfigMap (une seule image pour tous les environnements)
++// Les valeurs après "??" sont des filets de sécurité si env.js est absent.
++const runtimeEnv: Record<string, string> = (window as any)['env'] ?? {};
++
+ export const environment = {
+   production: false,
+-  apiUrl: 'http://localhost:8080/api/v1',
+-  keycloakUrl: 'http://localhost:8180',
+-  keycloakRealm: 'basis-realm',
+-  keycloakClientId: 'basis-frontend',
+-  appUrl: 'http://localhost:4200',
+-  swaggerUrl: 'http://localhost:8080/swagger-ui.html'
+-};
+\ No newline at end of file
++  apiUrl: runtimeEnv['apiUrl'] ?? 'http://localhost:8080/api/v1',
++  keycloakUrl: runtimeEnv['keycloakUrl'] ?? 'http://localhost:8180',
++  keycloakRealm: runtimeEnv['keycloakRealm'] ?? 'basis-realm',
++  keycloakClientId: runtimeEnv['keycloakClientId'] ?? 'basis-frontend',
++  appUrl: runtimeEnv['appUrl'] ?? 'http://localhost:4200',
++  swaggerUrl: runtimeEnv['swaggerUrl'] ?? 'http://localhost:8080/swagger-ui.html'
++};

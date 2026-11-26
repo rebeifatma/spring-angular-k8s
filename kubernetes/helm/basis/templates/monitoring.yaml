@@ -1,0 +1,62 @@
+{{- if .Values.monitoring.serviceMonitor.enabled }}
+# ServiceMonitor = CRD de Prometheus Operator (installé par kube-prometheus-stack).
+# Il dit à Prometheus : "scrape les Services portant ce label, sur le port nommé http, chemin /actuator/prometheus".
+# Prérequis côté code : dépendance micrometer-registry-prometheus + autoriser /actuator/prometheus (voir app-changes).
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: backend
+  labels:
+    {{- include "basis.labels" . | nindent 4 }}
+    {{- with .Values.monitoring.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "basis.selectorLabels" (dict "root" . "component" "backend") | nindent 6 }}
+  endpoints:
+    - port: http
+      path: /actuator/prometheus
+      interval: {{ .Values.monitoring.serviceMonitor.interval }}
+{{- end }}
+{{- if .Values.monitoring.prometheusRule.enabled }}
+---
+# PrometheusRule = règles d'alerte. Elles apparaissent dans Prometheus (onglet Alerts) et Alertmanager.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: basis
+  labels:
+    {{- include "basis.labels" . | nindent 4 }}
+    {{- with .Values.monitoring.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: basis.rules
+      rules:
+        - alert: BasisBackendDown
+          expr: up{namespace="{{ .Release.Namespace }}", service="backend"} == 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Backend injoignable dans {{ .Release.Namespace }}"
+        - alert: BasisBackendHighErrorRate
+          expr: |
+            sum(rate(http_server_requests_seconds_count{namespace="{{ .Release.Namespace }}", status=~"5.."}[5m]))
+              / sum(rate(http_server_requests_seconds_count{namespace="{{ .Release.Namespace }}"}[5m])) > 0.05
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Plus de 5% d'erreurs 5xx sur le backend ({{ .Release.Namespace }})"
+        - alert: BasisPodRestartingOften
+          expr: increase(kube_pod_container_status_restarts_total{namespace="{{ .Release.Namespace }}"}[15m]) > 3
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Un pod redémarre en boucle dans {{ .Release.Namespace }}"
+{{- end }}

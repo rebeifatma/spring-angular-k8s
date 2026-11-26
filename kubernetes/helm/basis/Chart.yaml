@@ -1,0 +1,7 @@
+# Chart.yaml = la "carte d'identité" du chart Helm.
+apiVersion: v2
+name: basis
+description: Basis (Angular + Spring Boot + Keycloak + PostgreSQL) sur Kubernetes
+type: application
+version: 0.1.0          # version DU CHART (à incrémenter quand tu changes les templates)
+appVersion: "1.0.0"     

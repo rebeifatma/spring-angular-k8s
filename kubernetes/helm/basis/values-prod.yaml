@@ -1,0 +1,75 @@
+# PROD : HTTPS, haute dispo, QoS Guaranteed pour backend et bases, NetworkPolicy, monitoring.
+# Les secrets ne sont PAS ici : la CI les injecte (GitHub Environment "prod").
+# ⚠️ Remplace example.com par ton vrai domaine.
+environment: prod
+
+ingress:
+  scheme: https
+  appHost: app.basis.example.com
+  authHost: auth.basis.example.com
+  backendPaths:
+    - /api
+  tls:
+    enabled: true
+    secretName: basis-tls
+    clusterIssuer: letsencrypt-prod
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+
+postgres:
+  persistence:
+    size: 10Gi
+  resources:                    # requests == limits  =>  QoS Guaranteed (dernier à être évincé)
+    requests: { cpu: 500m, memory: 1Gi }
+    limits:   { cpu: 500m, memory: 1Gi }
+
+keycloakPostgres:
+  persistence:
+    size: 5Gi
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits:   { cpu: 250m, memory: 512Mi }
+
+keycloak:
+  args: ["start", "--import-realm"]
+  sslRequired: external
+  importUsers: false            # aucun utilisateur de démo en prod
+  smtpServer: {}                # à renseigner avec un vrai SMTP (ou via la console Keycloak)
+  resources:
+    requests: { cpu: 500m, memory: 1Gi }
+    limits:   { cpu: "1",  memory: 1500Mi }
+
+backend:
+  springProfile: prod
+  resources:                    # Guaranteed
+    requests: { cpu: 500m, memory: 1Gi }
+    limits:   { cpu: 500m, memory: 1Gi }
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+  pdb:
+    enabled: true
+
+frontend:
+  swaggerUrl: ""
+  resources:
+    requests: { cpu: 100m, memory: 64Mi }
+    limits:   { cpu: 100m, memory: 64Mi }
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 70
+  pdb:
+    enabled: true
+
+networkPolicy:
+  enabled: true
+
+monitoring:
+  serviceMonitor:
+    enabled: true
+  prometheusRule:
+    enabled: true

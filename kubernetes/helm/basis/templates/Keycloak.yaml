@@ -1,0 +1,128 @@
+# --- Service : adresse interne stable "keycloak:8080" (utilisée par le backend pour JWKS + admin API) ---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak
+  labels:
+    {{- include "basis.labels" . | nindent 4 }}
+    app.kubernetes.io/component: keycloak
+spec:
+  type: ClusterIP                   # accessible uniquement DANS le cluster ; l'extérieur passe par l'Ingress
+  selector:
+    {{- include "basis.selectorLabels" (dict "root" . "component" "keycloak") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment                    # Keycloak est "stateless" : son état est dans keycloak-postgres
+metadata:
+  name: keycloak
+  labels:
+    {{- include "basis.labels" . | nindent 4 }}
+    app.kubernetes.io/component: keycloak
+spec:
+  replicas: 1                       # >1 demande le clustering Infinispan : hors sujet pour apprendre
+  strategy:
+    type: Recreate                  # évite 2 Keycloak en même temps lors d'une mise à jour (import de realm, verrous DB)
+  selector:
+    matchLabels:
+      {{- include "basis.selectorLabels" (dict "root" . "component" "keycloak") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "basis.labels" . | nindent 8 }}
+        app.kubernetes.io/component: keycloak
+      annotations:
+        # Si le realm change, le hash change => les pods sont recréés
+        checksum/realm: {{ include (print $.Template.BasePath "/configmap-keycloak-realm.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: basis
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000             # utilisateur "keycloak" de l'image officielle
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
+      # Équivalent du "depends_on: condition: service_healthy" de docker-compose :
+      # on attend que la base réponde avant de lancer Keycloak.
+      initContainers:
+        - name: wait-for-db
+          image: {{ .Values.keycloakPostgres.image }}
+          command:
+            - sh
+            - -c
+            - until pg_isready -h keycloak-postgres -p 5432; do echo "attente de keycloak-postgres..."; sleep 2; done
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits:   { cpu: 50m, memory: 32Mi }
+      containers:
+        - name: keycloak
+          image: {{ .Values.keycloak.image }}
+          args:
+            {{- toYaml .Values.keycloak.args | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: KC_DB
+              value: postgres
+            - name: KC_DB_URL
+              value: {{ printf "jdbc:postgresql://keycloak-postgres:5432/%s" .Values.keycloakPostgres.database | quote }}
+            - name: KC_DB_USERNAME
+              valueFrom:
+                secretKeyRef: { name: basis-secrets, key: KEYCLOAK_DB_USERNAME }
+            - name: KC_DB_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: basis-secrets, key: KEYCLOAK_DB_PASSWORD }
+            - name: KEYCLOAK_ADMIN
+              valueFrom:
+                secretKeyRef: { name: basis-secrets, key: KEYCLOAK_ADMIN_USERNAME }
+            - name: KEYCLOAK_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: basis-secrets, key: KEYCLOAK_ADMIN_PASSWORD }
+            # Nom d'hôte PUBLIC : détermine l'URL du claim "iss" dans les tokens.
+            - name: KC_HOSTNAME
+              value: {{ .Values.ingress.authHost | quote }}
+            - name: KC_PROXY                # Keycloak est derrière l'Ingress qui termine le TLS
+              value: edge
+            - name: KC_HTTP_ENABLED
+              value: "true"
+            - name: KC_HEALTH_ENABLED       # expose /health/live, /health/ready, /health/started
+              value: "true"
+          volumeMounts:
+            - name: realm
+              mountPath: /opt/keycloak/data/import/realm-export.json
+              subPath: realm-export.json
+              readOnly: true
+          # startupProbe : laisse jusqu'à 5 min à Keycloak pour démarrer (import du realm, build...),
+          # pendant ce temps liveness/readiness ne tournent pas encore.
+          startupProbe:
+            httpGet: { path: /health/started, port: http }
+            periodSeconds: 10
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: { path: /health/ready, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health/live, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.keycloak.resources | nindent 12 }}
+      volumes:
+        - name: realm
+          configMap:
+            name: basis-keycloak-realm

@@ -1,0 +1,2 @@
+# Base de données de l'application (utilisateurs etc.)
+{{ include "basis.postgres" (dict "root" . "name" "postgres" "cfg" .Values.postgres "userKey" "DB_USERNAME" "passKey" "DB_PASSWORD") }}

@@ -1,0 +1,43 @@
+environment: dev
+
+ingress:
+  scheme: http
+  appHost: app.dev.basis.local
+  authHost: auth.dev.basis.local
+  backendPaths:
+    - /api
+    - /swagger-ui
+    - /swagger-ui.html
+    - /v3/api-docs
+
+secrets:
+  dbUsername: basis_user
+  dbPassword: dev-db-password
+  keycloakDbUsername: keycloak
+  keycloakDbPassword: dev-kc-db-password
+  keycloakAdminUsername: admin
+  keycloakAdminPassword: dev-kc-admin
+
+keycloak:
+  args: ["start-dev", "--import-realm"]
+  sslRequired: none
+  importUsers: true
+  smtpServer:
+    host: mailhog
+    port: "1025"
+    from: noreply@basis.com
+    fromDisplayName: Basis Project
+    ssl: "false"
+    starttls: "false"
+    auth: "false"
+
+mailhog:
+  enabled: true
+
+backend:
+  springProfile: default
+  replicas: 1
+
+frontend:
+  replicas: 1
+  swaggerUrl: /swagger-ui.html

@@ -1,0 +1,29 @@
+# ConfigMap = configuration NON sensible du backend, injectée en variables d'environnement
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: basis-config
+  labels:
+    {{- include "basis.labels" . | nindent 4 }}
+data:
+  # "postgres" = nom du Service K8s => résolu par le DNS interne du cluster
+  DB_HOST: "postgres"
+  DB_PORT: "5432"
+  DB_NAME: {{ .Values.postgres.database | quote }}
+  SERVER_PORT: "8080"
+  SPRING_PROFILES_ACTIVE: {{ .Values.backend.springProfile | quote }}
+  JAVA_TOOL_OPTIONS: {{ .Values.backend.javaToolOptions | quote }}
+
+  # --- Keycloak ---
+  KEYCLOAK_REALM: {{ .Values.keycloak.realm | quote }}
+  # L'ISSUER doit être IDENTIQUE au claim "iss" du token = URL PUBLIQUE de Keycloak.
+  KEYCLOAK_ISSUER_URI: {{ printf "%s/realms/%s" (include "basis.authUrl" .) .Values.keycloak.realm | quote }}
+  # Les clés de signature (JWKS) sont récupérées par l'URL INTERNE (plus rapide, pas de TLS/ingress).
+  KEYCLOAK_JWK_SET_URI: {{ printf "http://keycloak:8080/realms/%s/protocol/openid-connect/certs" .Values.keycloak.realm | quote }}
+  KEYCLOAK_ADMIN_SERVER_URL: "http://keycloak:8080"
+
+  # --- CORS : l'origine du navigateur = URL publique du front ---
+  CORS_ALLOWED_ORIGINS: {{ include "basis.appUrl" . | quote }}
+  CORS_ALLOWED_METHODS: "GET,POST,PUT,DELETE,OPTIONS,PATCH"
+  CORS_ALLOWED_HEADERS: "Content-Type,Authorization"
+  CORS_ALLOW_CREDENTIALS: "true"

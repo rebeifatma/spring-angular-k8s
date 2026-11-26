@@ -1,0 +1,2 @@
+# Base de données dédiée à Keycloak (même template que postgres.yaml, autres paramètres).
+{{ include "basis.postgres" (dict "root" . "name" "keycloak-postgres" "cfg" .Values.keycloakPostgres "userKey" "KEYCLOAK_DB_USERNAME" "passKey" "KEYCLOAK_DB_PASSWORD") }}

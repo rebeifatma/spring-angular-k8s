@@ -1,0 +1,16 @@
+=== Basis ({{ .Values.environment }}) déployé dans le namespace {{ .Release.Namespace }} ===
+
+URLs :
+  Application : {{ include "basis.appUrl" . }}
+  Keycloak    : {{ include "basis.authUrl" . }}
+{{- if .Values.mailhog.enabled }}
+  Mailhog     : kubectl -n {{ .Release.Namespace }} port-forward svc/mailhog 8025:8025  ->  http://localhost:8025
+{{- end }}
+
+Si les hôtes ne sont pas de vrais DNS (ex: *.basis.local), ajoute dans ton fichier hosts :
+  <IP-de-l-ingress>  {{ .Values.ingress.appHost }} {{ .Values.ingress.authHost }}
+  (Minikube : `minikube ip`, ou 127.0.0.1 si tu lances `minikube tunnel`)
+
+Vérifier :a
+  kubectl -n {{ .Release.Namespace }} get pods,svc,ingress,pvc
+  kubectl -n {{ .Release.Namespace }} logs deploy/backend -f

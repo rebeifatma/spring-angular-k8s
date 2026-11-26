@@ -1,0 +1,29 @@
+# PodDisruptionBudget : pendant une opération volontaire (drain d'un nœud, mise à jour du cluster),
+# K8s garde au moins N pods disponibles. Inutile avec 1 seul replica => activé seulement en prod.
+{{- if .Values.backend.pdb.enabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: backend
+  labels:
+    {{- include "basis.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      {{- include "basis.selectorLabels" (dict "root" . "component" "backend") | nindent 6 }}
+{{- end }}
+{{- if .Values.frontend.pdb.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: frontend
+  labels:
+    {{- include "basis.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      {{- include "basis.selectorLabels" (dict "root" . "component" "frontend") | nindent 6 }}
+{{- end }}

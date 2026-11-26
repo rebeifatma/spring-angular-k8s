@@ -1,0 +1,85 @@
+{{- if .Values.ingress.enabled }}
+# Ingress = règles de routage HTTP(S) de l'extérieur vers les Services. Il est appliqué par un
+# "Ingress Controller" (ici nginx : minikube addons enable ingress).
+# Deux Ingress : un pour l'app (front + /api), un pour Keycloak (annotations différentes).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: basis-app
+  labels:
+    {{- include "basis.labels" . | nindent 4 }}
+  {{- if or .Values.ingress.annotations .Values.ingress.tls.clusterIssuer }}
+  annotations:
+    {{- with .Values.ingress.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- if .Values.ingress.tls.clusterIssuer }}
+    cert-manager.io/cluster-issuer: {{ .Values.ingress.tls.clusterIssuer | quote }}
+    {{- end }}
+  {{- end }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts:
+        - {{ .Values.ingress.appHost }}
+        - {{ .Values.ingress.authHost }}
+      secretName: {{ .Values.ingress.tls.secretName }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.appHost }}
+      http:
+        paths:
+          {{- range .Values.ingress.backendPaths }}
+          - path: {{ . }}
+            pathType: Prefix
+            backend:
+              service:
+                name: backend
+                port:
+                  name: http
+          {{- end }}
+          # Tout le reste -> Angular (nginx). La règle la plus longue gagne, "/" est donc la dernière.
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  name: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: basis-auth
+  labels:
+    {{- include "basis.labels" . | nindent 4 }}
+  annotations:
+    # Keycloak envoie de gros cookies/headers : sans ça, nginx répond "502 Bad Gateway".
+    nginx.ingress.kubernetes.io/proxy-buffer-size: "16k"
+    {{- with .Values.ingress.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- if .Values.ingress.tls.clusterIssuer }}
+    cert-manager.io/cluster-issuer: {{ .Values.ingress.tls.clusterIssuer | quote }}
+    {{- end }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts:
+        - {{ .Values.ingress.authHost }}
+      secretName: {{ .Values.ingress.tls.secretName }}-auth
+  {{- end }}
+  rules:
+    - host: {{ .Values.ingress.authHost }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: keycloak
+                port:
+                  name: http
+{{- end }}

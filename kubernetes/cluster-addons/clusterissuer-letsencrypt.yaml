@@ -1,0 +1,21 @@
+# À appliquer UNE FOIS sur le cluster de prod (après avoir installé cert-manager et ingress-nginx).
+# cert-manager demande puis renouvelle automatiquement les certificats Let's Encrypt
+# pour les Ingress qui portent l'annotation cert-manager.io/cluster-issuer (voir values-prod.yaml).
+#
+#   helm repo add jetstack https://charts.jetstack.io && helm repo update
+#   helm upgrade --install cert-manager jetstack/cert-manager -n cert-manager --create-namespace --set crds.enabled=true
+#   kubectl apply -f kubernetes/cluster-addons/clusterissuer-letsencrypt.yaml
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-prod
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    email: ton-email@example.com          # ⚠️ à remplacer (alertes d'expiration)
+    privateKeySecretRef:
+      name: letsencrypt-prod-account-key
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: nginx

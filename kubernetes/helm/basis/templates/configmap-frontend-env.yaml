@@ -1,0 +1,23 @@
+
+# Configuration runtime du frontend.
+# Ce fichier env.js est monté par-dessus /usr/share/nginx/html/assets/env.js.
+# Une seule image Docker sert dev, staging et prod.
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: basis-frontend-env
+  labels:
+    {{- include "basis.labels" . | nindent 4 }}
+
+data:
+  env.js: |
+    (function (window) {
+        window['env'] = window['env'] || {};
+        window['env']['apiUrl'] = "/api/v1";
+        window['env']['keycloakUrl'] = {{ include "basis.authUrl" . | quote }};
+        window['env']['keycloakRealm'] = {{ .Values.keycloak.realm | quote }};
+        window['env']['keycloakClientId'] = "basis-frontend";
+        window['env']['appUrl'] = {{ include "basis.appUrl" . | quote }};
+        window['env']['swaggerUrl'] = {{ .Values.frontend.swaggerUrl | quote }};
+    })(this);

@@ -1,0 +1,68 @@
+name: K8s - Validate Helm chart
+
+# Se déclenche dès qu'on touche au dossier kubernetes/ : on attrape les erreurs AVANT de déployer.
+on:
+  pull_request:
+    paths:
+      - 'kubernetes/**'
+      - '.github/workflows/k8s-validate.yml'
+  push:
+    branches: [develop, master]
+    paths:
+      - 'kubernetes/**'
+
+permissions:
+  contents: read
+
+jobs:
+  helm-validate:
+    name: Lint + render (${{ matrix.env }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [dev, staging, prod]      # un job par environnement, en parallèle
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.16.3
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install kubeconform
+        run: |
+          curl -sSL https://github.com/yannh/kubeconform/releases/download/v0.6.7/kubeconform-linux-amd64.tar.gz | tar xz
+          sudo mv kubeconform /usr/local/bin/
+
+      # helm lint : vérifie la syntaxe du chart et les bonnes pratiques de base
+      - name: helm lint
+        run: |
+          helm lint kubernetes/helm/basis \
+            -f kubernetes/helm/basis/values.yaml \
+            -f kubernetes/helm/basis/values-${{ matrix.env }}.yaml \
+            -f kubernetes/helm/basis/ci-values.yaml
+
+      # helm template : produit le YAML final SANS toucher à un cluster ;
+      # kubeconform vérifie ensuite que chaque objet respecte le schéma de l'API Kubernetes.
+      # -ignore-missing-schemas : les CRD (ServiceMonitor, PrometheusRule) n'ont pas de schéma natif.
+      - name: helm template | kubeconform
+        run: |
+          helm template basis kubernetes/helm/basis \
+            --namespace basis-${{ matrix.env }} \
+            -f kubernetes/helm/basis/values.yaml \
+            -f kubernetes/helm/basis/values-${{ matrix.env }}.yaml \
+            -f kubernetes/helm/basis/ci-values.yaml \
+          | kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version 1.30.0
+
+      # Garde-fou : la prod ne doit contenir aucun mot de passe de démo.
+      - name: Aucun secret de démo dans values-prod
+        if: matrix.env == 'prod'
+        run: |
+          if grep -nE '(dev-db-password|dev-kc|admin123)' kubernetes/helm/basis/values-prod.yaml; then
+            echo "Secret de démo trouvé dans values-prod.yaml"; exit 1
+          fi
+

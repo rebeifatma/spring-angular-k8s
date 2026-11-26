@@ -1,0 +1,126 @@
+
+environment: dev
+createNamespace: false           # on va laisse Helm créer l'espace de travail lui-même.
+
+# --- Images ------------------------------------------------------------------
+image:
+  registry: ghcr.io
+  pullPolicy: IfNotPresent       #si l'image est déjà sur le serveur, ne la retélécharge pas
+imagePullSecrets: []             # On y mettra un identifiant seulement si les images sont privées.
+
+# --- Exposition (Ingress) ----------------------------------------------------
+ingress:
+  enabled: true
+  className: nginx
+  scheme: http                   # https en prod
+  appHost: app.dev.basis.local   # l'adresse de site
+  authHost: auth.dev.basis.local # l'adresse de Keycloak
+  backendPaths:
+    - /api
+  annotations: {}
+  tls:
+    enabled: false
+    secretName: basis-tls
+    clusterIssuer: ""
+
+secrets:
+  dbUsername: ""
+  dbPassword: ""
+  keycloakDbUsername: ""
+  keycloakDbPassword: ""
+  keycloakAdminUsername: ""
+  keycloakAdminPassword: ""
+
+# --- PostgreSQL de l'application ---------------------------------------------
+postgres:
+  image: postgres:15-alpine
+  database: basis_db
+  persistence:
+    size: 1Gi
+    storageClass: ""
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits:   { cpu: 500m, memory: 512Mi }
+
+# --- PostgreSQL de Keycloak --------------------------------------------------
+keycloakPostgres:
+  image: postgres:15-alpine
+  database: keycloak
+  persistence:
+    size: 1Gi
+    storageClass: ""
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits:   { cpu: 500m, memory: 512Mi }
+
+# --- Keycloak ----------------------------------------------------------------
+keycloak:
+  image: quay.io/keycloak/keycloak:23.0
+  realm: basis-realm
+  args: ["start-dev", "--import-realm"]   # prod : ["start", "--import-realm"]
+  sslRequired: none
+  importUsers: true
+  smtpServer: {}
+  resources:
+    requests: { cpu: 300m, memory: 512Mi }
+    limits:   { cpu: "1",  memory: 1Gi }
+
+# --- Mailhog (faux serveur mail, DEV uniquement) -----------------------------
+mailhog:
+  enabled: false
+  image: mailhog/mailhog:v1.0.1
+
+# --- Backend Spring Boot -----------------------------------------------------
+backend:
+  image:
+    repository: saeedabb/basic-project/backend
+    tag: ""                      # injecté par la CI (--set-string backend.image.tag=sha-xxxx)
+  replicas: 1                    
+  springProfile: default
+  javaToolOptions: "-XX:MaxRAMPercentage=70.0 -XX:+ExitOnOutOfMemoryError"
+  probes:
+    livenessPath: /actuator/health/liveness
+    readinessPath: /actuator/health/readiness
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits:   { cpu: "1",  memory: 1Gi }
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 3
+    targetCPUUtilizationPercentage: 70
+  pdb:
+    enabled: false
+
+# --- Frontend Angular (nginx) ------------------------------------------------
+frontend:
+  image:
+    repository: saeedabb/basic-project/frontend
+    tag: ""
+  replicas: 1
+  swaggerUrl: /swagger-ui.html
+  resources:
+    requests: { cpu: 50m,  memory: 64Mi }
+    limits:   { cpu: 200m, memory: 128Mi }
+  autoscaling:
+    enabled: false
+    minReplicas: 1
+    maxReplicas: 3
+    targetCPUUtilizationPercentage: 70
+  pdb:
+    enabled: false
+
+# --- Sécurité réseau ----------------------------------------------------------
+networkPolicy:
+  enabled: false
+  ingressControllerNamespace: ingress-nginx
+  monitoringNamespace: monitoring
+
+# --- Monitoring  --------------------------------------------------------------
+monitoring:
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}
+  prometheusRule:
+    enabled: false
