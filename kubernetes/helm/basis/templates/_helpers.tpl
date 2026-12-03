@@ -34,7 +34,6 @@ Si le tag est vide on retombe sur appVersion du Chart.yaml.
 {{- printf "%s/%s:%s" .root.Values.image.registry .img.repository (.img.tag | default .root.Chart.AppVersion | toString) -}}
 {{- end }}
 
-{{/* URL publique du front, ex: https://app.basis.example.com */}}
 {{- define "basis.appUrl" -}}
 {{- printf "%s://%s" .Values.ingress.scheme .Values.ingress.appHost -}}
 {{- end }}

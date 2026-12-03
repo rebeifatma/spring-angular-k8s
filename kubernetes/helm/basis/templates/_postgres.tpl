@@ -25,7 +25,6 @@ metadata:
     app.kubernetes.io/component: {{ $name }}
 spec:
   clusterIP: None
-  selector:
     {{- include "basis.selectorLabels" (dict "root" $root "component" $name) | nindent 4 }}
   ports:
     - name: pg
@@ -43,7 +42,7 @@ metadata:
     app.kubernetes.io/component: {{ $name }}
 spec:
   serviceName: {{ $name }}          # lie le StatefulSet au Service headless ci-dessus
-  replicas: 1                       # répliquer Postgres demande une vraie réplication (autre sujet)
+  replicas: 1
   selector:
     matchLabels:
       {{- include "basis.selectorLabels" (dict "root" $root "component" $name) | nindent 6 }}

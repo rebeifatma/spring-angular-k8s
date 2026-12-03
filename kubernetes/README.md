@@ -1,6 +1,6 @@
 Basis sur Kubernetes — guide d'apprentissage
-Chart Helm multi-environnements (dev / staging / prod) + CI/CD GitHub Actions + monitoring, pour le projet
-`SaeedAbb/basic-project` (Angular + Spring Boot + Keycloak + PostgreSQL).
+Chart Helm multi-environnements (dev / staging / prod) + CI/CD GitHub Actions + monitoring, pour ce projet
+(Angular + Spring Boot + Keycloak + PostgreSQL).
 > **Ce qui a été testé** : `helm lint`, `helm template` et validation des schémas (`kubeconform`, K8s 1.30)
 > sur les 3 environnements, cohérence interne du rendu (clés de Secret, selectors, ports, QoS, realm patché),
 > et application du patch sur une copie propre du dépôt.

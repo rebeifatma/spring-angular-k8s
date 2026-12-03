@@ -1,62 +1,88 @@
+
+# ============================================================
+# 1. SERVICE BACKEND
+# ============================================================
+
 apiVersion: v1
 kind: Service
+
 metadata:
   name: backend
   labels:
     {{- include "basis.labels" . | nindent 4 }}
     app.kubernetes.io/component: backend
+
 spec:
   type: ClusterIP
+
   selector:
     {{- include "basis.selectorLabels" (dict "root" . "component" "backend") | nindent 4 }}
+
   ports:
-    - name: http                    # ce NOM est réutilisé par l'Ingress et le ServiceMonitor
+    - name: http
       port: 8080
       targetPort: http
 
+---
+
+# ============================================================
+# 2. DEPLOYMENT BACKEND
+# ============================================================
+
 apiVersion: apps/v1
 kind: Deployment
+
 metadata:
   name: backend
   labels:
     {{- include "basis.labels" . | nindent 4 }}
     app.kubernetes.io/component: backend
+
 spec:
-  {{- /* Avec un HPA on NE met PAS replicas : sinon chaque helm upgrade écraserait le choix de l'HPA */}}
+  # Si le HPA est désactivé, Helm définit le nombre de replicas.
+  # Si le HPA est activé, c'est lui qui gère le nombre de Pods.
   {{- if not .Values.backend.autoscaling.enabled }}
   replicas: {{ .Values.backend.replicas }}
   {{- end }}
-  revisionHistoryLimit: 3           # nombre d'anciens ReplicaSets gardés pour `kubectl rollout undo`
+
+  revisionHistoryLimit: 3
+
   strategy:
     type: RollingUpdate
     rollingUpdate:
-      maxSurge: 1                   # peut créer 1 pod EN PLUS pendant la mise à jour
-      maxUnavailable: 0             # ne supprime un ancien pod que quand le nouveau est Ready => zéro coupure
+      maxSurge: 1
+      maxUnavailable: 0
+
   selector:
     matchLabels:
       {{- include "basis.selectorLabels" (dict "root" . "component" "backend") | nindent 6 }}
+
   template:
     metadata:
       labels:
         {{- include "basis.labels" . | nindent 8 }}
         app.kubernetes.io/component: backend
+
       annotations:
-        # Changer la ConfigMap ou le Secret ne redémarre PAS les pods tout seul.
-        # Astuce : on met un hash dans les annotations => hash différent => nouveau rollout.
+        # Une modification de la ConfigMap ou du Secret
+        # déclenche un nouveau déploiement des Pods.
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+
     spec:
       serviceAccountName: basis
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 30
+
       securityContext:
         runAsNonRoot: true
-        runAsUser: 1000             # l'utilisateur "spring" créé dans ton Dockerfile (uid 1000)
+        runAsUser: 1000
         runAsGroup: 1000
         fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
-      # Répartit les replicas sur plusieurs nœuds quand c'est possible (ScheduleAnyway = "au mieux").
+
+      # Essaie de répartir les Pods sur différents nœuds.
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname
@@ -64,70 +90,109 @@ spec:
           labelSelector:
             matchLabels:
               {{- include "basis.selectorLabels" (dict "root" . "component" "backend") | nindent 14 }}
+
+      # Attend que PostgreSQL soit disponible avant Spring Boot.
       initContainers:
         - name: wait-for-db
-          image: {{ .Values.postgres.image }}
+          image: {{ .Values.postgres.image | quote }}
           command:
             - sh
             - -c
-            - until pg_isready -h postgres -p 5432; do echo "attente de postgres..."; sleep 2; done
+            - 'until pg_isready -h postgres -p 5432; do echo "attente de postgres..."; sleep 2; done'
+
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
-              drop: ["ALL"]
+              drop:
+                - ALL
+
           resources:
-            requests: { cpu: 10m, memory: 16Mi }
-            limits:   { cpu: 50m, memory: 32Mi }
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 50m
+              memory: 32Mi
+
       containers:
         - name: backend
-          image: {{ include "basis.image" (dict "root" . "img" .Values.backend.image) }}
+          image: {{ include "basis.image" (dict "root" . "img" .Values.backend.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+
           ports:
             - name: http
               containerPort: 8080
-          # Toutes les clés de la ConfigMap deviennent des variables d'environnement.
+              protocol: TCP
+
+          # Toutes les clés de la ConfigMap deviennent
+          # des variables d'environnement du conteneur.
           envFrom:
             - configMapRef:
                 name: basis-config
-          # Les secrets sont référencés UN PAR UN (on voit exactement ce que le pod reçoit).
+
+          # Les secrets sont injectés individuellement.
           env:
             - name: DB_USERNAME
               valueFrom:
-                secretKeyRef: { name: basis-secrets, key: DB_USERNAME }
+                secretKeyRef:
+                  name: basis-secrets
+                  key: DB_USERNAME
+
             - name: DB_PASSWORD
               valueFrom:
-                secretKeyRef: { name: basis-secrets, key: DB_PASSWORD }
+                secretKeyRef:
+                  name: basis-secrets
+                  key: DB_PASSWORD
+
             - name: KEYCLOAK_ADMIN_USERNAME
               valueFrom:
-                secretKeyRef: { name: basis-secrets, key: KEYCLOAK_ADMIN_USERNAME }
+                secretKeyRef:
+                  name: basis-secrets
+                  key: KEYCLOAK_ADMIN_USERNAME
+
             - name: KEYCLOAK_ADMIN_PASSWORD
               valueFrom:
-                secretKeyRef: { name: basis-secrets, key: KEYCLOAK_ADMIN_PASSWORD }
-          # startup  : "l'appli a-t-elle fini de démarrer ?" (Flyway + Spring = 30-90 s). Jusqu'à 150 s ici.
-          # liveness : "est-elle bloquée ?"  -> redémarrage du conteneur. Ne doit PAS dépendre de la base !
-          # readiness: "peut-elle recevoir du trafic ?" -> sinon retirée du Service (pas de redémarrage).
+                secretKeyRef:
+                  name: basis-secrets
+                  key: KEYCLOAK_ADMIN_PASSWORD
+
+          # L'application a-t-elle fini de démarrer ?
           startupProbe:
-            httpGet: { path: {{ .Values.backend.probes.livenessPath }}, port: http }
+            httpGet:
+              path: {{ .Values.backend.probes.livenessPath | quote }}
+              port: http
             periodSeconds: 5
             failureThreshold: 30
+
+          # L'application est-elle encore vivante ?
           livenessProbe:
-            httpGet: { path: {{ .Values.backend.probes.livenessPath }}, port: http }
+            httpGet:
+              path: {{ .Values.backend.probes.livenessPath | quote }}
+              port: http
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 3
+
+          # L'application peut-elle recevoir du trafic ?
           readinessProbe:
-            httpGet: { path: {{ .Values.backend.probes.readinessPath }}, port: http }
+            httpGet:
+              path: {{ .Values.backend.probes.readinessPath | quote }}
+              port: http
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 3
+
           resources:
             {{- toYaml .Values.backend.resources | nindent 12 }}
+
           securityContext:
             {{- include "basis.containerSecurityContext" . | nindent 12 }}
+
           volumeMounts:
-            - name: tmp                # rootfs en lecture seule => Tomcat/JVM ont besoin d'un /tmp inscriptible
+            - name: tmp
               mountPath: /tmp
+
       volumes:
         - name: tmp
           emptyDir: {}

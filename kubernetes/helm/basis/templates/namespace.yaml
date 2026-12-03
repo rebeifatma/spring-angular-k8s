@@ -13,7 +13,8 @@ metadata:
   name: {{ .Release.Namespace }}
   labels:
     {{- include "basis.labels" . | nindent 4 }}
-    # Pod Security Admission : "baseline" bloque les pods dangereux (privileged, hostNetwork...)
+    # Refuse les Pods qui ne respectent pas le niveau "Baseline: Empêche certaines configurations dangereuses".
     pod-security.kubernetes.io/enforce: baseline
+    #affiche des avertissements lorsqu'un Pod ne respecte pas le niveau "Restricted".
     pod-security.kubernetes.io/warn: restricted
 {{- end }}

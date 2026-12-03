@@ -13,6 +13,8 @@ spec:
     - name: http
       port: 8080
       targetPort: http
+      protocol: TCP
+
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -46,10 +48,11 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
-        runAsUser: 101               # utilisateur de l'image nginxinc/nginx-unprivileged
+        runAsUser: 101
         runAsGroup: 101
         seccompProfile:
           type: RuntimeDefault
+      #Cette configuration concerne la répartition des Pods dans le cluster.
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: kubernetes.io/hostname
@@ -59,16 +62,21 @@ spec:
               {{- include "basis.selectorLabels" (dict "root" . "component" "frontend") | nindent 14 }}
       containers:
         - name: frontend
-          image: {{ include "basis.image" (dict "root" . "img" .Values.frontend.image) }}
+          image: {{ include "basis.image" (dict "root" . "img" .Values.frontend.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: http
-              containerPort: 8080    # nginx NON-root ne peut pas écouter sur 80
+              containerPort: 8080
+              protocol: TCP
           readinessProbe:
-            httpGet: { path: /healthz, port: http }
+            httpGet:
+              path: /healthz
+              port: http
             periodSeconds: 10
           livenessProbe:
-            httpGet: { path: /healthz, port: http }
+            httpGet:
+              path: /healthz
+              port: http
             initialDelaySeconds: 10
             periodSeconds: 20
           resources:
@@ -77,8 +85,8 @@ spec:
             {{- include "basis.containerSecurityContext" . | nindent 12 }}
           volumeMounts:
             - name: tmp
-              mountPath: /tmp         # pid + fichiers temporaires de nginx
-            - name: env                # config runtime : remplace le env.js "localhost" de l'image
+              mountPath: /tmp
+            - name: env
               mountPath: /usr/share/nginx/html/assets/env.js
               subPath: env.js
               readOnly: true

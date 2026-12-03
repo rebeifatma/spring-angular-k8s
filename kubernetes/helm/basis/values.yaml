@@ -9,7 +9,8 @@ image:
 imagePullSecrets: []             # On y mettra un identifiant seulement si les images sont privées.
 
 # --- Exposition (Ingress) ----------------------------------------------------
-ingress:
+
+ingress: #Un Ingress est une ressource Kubernetes qui définit les règles permettant d'accéder à tes applications depuis l'extérieur du cluster.
   enabled: true
   className: nginx
   scheme: http                   # https en prod
@@ -73,8 +74,8 @@ mailhog:
 # --- Backend Spring Boot -----------------------------------------------------
 backend:
   image:
-    repository: saeedabb/basic-project/backend
-    tag: ""                      # injecté par la CI (--set-string backend.image.tag=sha-xxxx)
+    repository: saeedabb/basic-project/backend7
+    tag: ""                      # injecté par la CI (--set-string backend.image.tag=sha-xxxx) TODO
   replicas: 1                    
   springProfile: default
   javaToolOptions: "-XX:MaxRAMPercentage=70.0 -XX:+ExitOnOutOfMemoryError"

@@ -59,6 +59,7 @@ jobs:
           | kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version 1.30.0
 
       # Garde-fou : la prod ne doit contenir aucun mot de passe de démo.
+      # Le workflow vérifie également que les mots de passe de démonstration ne sont pas présents dans values-prod.yaml.
       - name: Aucun secret de démo dans values-prod
         if: matrix.env == 'prod'
         run: |
